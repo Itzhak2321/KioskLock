@@ -30,8 +30,7 @@ import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
 
-    // הדבק כאן את הקישור מה-Firebase Realtime Database + .json בסוף!
-    private static final String FIREBASE_URL = "https://YOUR-PROJECT-rtdb.firebaseio.com/.json";
+    private static final String FIREBASE_URL = "https://project-432dd1d4-a508-4c5d-82c-default-rtdb.europe-west1.firebasedatabase.app/.json";
 
     private DevicePolicyManager dpm;
     private ComponentName adminComponent;
