@@ -78,13 +78,26 @@ public class MainActivity extends Activity {
             try {
                 URL url = new URL(FIREBASE_URL);
                 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                int responseCode = conn.getResponseCode();
+
+                if (responseCode != 200) {
+                    handler.post(() -> statusText.setText("שגיאת שרת Firebase (קוד " + responseCode + ") - בדוק Rules"));
+                    return;
+                }
+
                 BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
                 StringBuilder sb = new StringBuilder();
                 String line;
                 while ((line = reader.readLine()) != null) sb.append(line);
                 reader.close();
 
-                JSONObject data = new JSONObject(sb.toString());
+                String response = sb.toString().trim();
+                if (response.equals("null") || response.isEmpty()) {
+                    handler.post(() -> statusText.setText("מחובר! אך מסד הנתונים ריק (הוסף is_locked ו-allowed_apps)"));
+                    return;
+                }
+
+                JSONObject data = new JSONObject(response);
                 boolean isLocked = data.optBoolean("is_locked", true);
                 String allowedStr = data.optString("allowed_apps", "");
                 List<String> allowedList = allowedStr.isEmpty()
@@ -93,7 +106,7 @@ public class MainActivity extends Activity {
 
                 handler.post(() -> updateLockState(isLocked, allowedList));
             } catch (Exception e) {
-                handler.post(() -> statusText.setText("ממתין להגדרת Firebase..."));
+                handler.post(() -> statusText.setText("שגיאה: " + e.getMessage()));
             }
         });
     }
