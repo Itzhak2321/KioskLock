@@ -11,11 +11,18 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.UserManager;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.WindowManager;
+import android.widget.TextView;
 
 import org.json.JSONObject;
 
@@ -26,6 +33,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.Executors;
@@ -33,14 +41,19 @@ import java.util.concurrent.Executors;
 public class BlockerService extends Service {
 
     public static final String FIREBASE_BASE = "https://project-432dd1d4-a508-4c5d-82c-default-rtdb.europe-west1.firebasedatabase.app";
-    public static String lastStatus = "מתחבר לשרת...";
-    public static String lastDetails = "";
+    public static boolean isOwnerActive = false;
+    public static String statusMessage = "מתחבר לשרת...";
+    public static int activeRestrictionsCount = 0;
+    public static List<String> blockedAppLabels = new ArrayList<>();
 
     private DevicePolicyManager dpm;
     private ComponentName adminComponent;
     private SharedPreferences prefs;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean appsUploaded = false;
+
+    private WindowManager windowManager;
+    private TextView floatingBadge;
 
     @Override
     public void onCreate() {
@@ -50,14 +63,71 @@ public class BlockerService extends Service {
         prefs = getSharedPreferences("kiosk_prefs", MODE_PRIVATE);
 
         startForegroundNotification();
+        setupFloatingWatermark();
 
         handler.post(new Runnable() {
             @Override
             public void run() {
                 syncDevice();
+                updateFloatingWatermark();
                 handler.postDelayed(this, 5000);
             }
         });
+    }
+
+    private void setupFloatingWatermark() {
+        windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        floatingBadge = new TextView(this);
+        floatingBadge.setText("🛡️ מוגן");
+        floatingBadge.setTextColor(Color.argb(140, 255, 255, 255)); // לבן חצי-שקוף
+        floatingBadge.setTextSize(11f);
+        floatingBadge.setPadding(18, 8, 18, 8);
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.argb(75, 15, 23, 42)); // רקע כהה שקוף
+        bg.setCornerRadius(30f);
+        bg.setStroke(1, Color.argb(90, 56, 189, 248));
+        floatingBadge.setBackground(bg);
+    }
+
+    private void updateFloatingWatermark() {
+        if (windowManager == null || floatingBadge == null) return;
+
+        // אם יש Device Owner, מעניקים אוטומטית הרשאת חלון צף כדי שלא יידרש אישור ידני
+        if (dpm.isDeviceOwnerApp(getPackageName())) {
+            try {
+                dpm.setPermissionGrantState(
+                        adminComponent,
+                        getPackageName(),
+                        android.Manifest.permission.SYSTEM_ALERT_WINDOW,
+                        DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED
+                );
+            } catch (Exception ignored) {}
+        }
+
+        if (Settings.canDrawOverlays(this) && floatingBadge.getWindowToken() == null) {
+            int layoutFlag = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                    ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                    : WindowManager.LayoutParams.TYPE_PHONE;
+
+            WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    layoutFlag,
+                    // FLAG_NOT_TOUCHABLE גורם ללחיצות לעבור דרכו כאילו הוא לא קיים
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT
+            );
+            params.gravity = Gravity.TOP | Gravity.START;
+            params.x = 24;
+            params.y = 90;
+
+            try {
+                windowManager.addView(floatingBadge, params);
+            } catch (Exception ignored) {}
+        }
     }
 
     private void startForegroundNotification() {
@@ -75,7 +145,7 @@ public class BlockerService extends Service {
 
         Notification notification = builder
                 .setContentTitle("הגנת מערכת פעילה")
-                .setContentText("מסונכרן בזמן אמת")
+                .setContentText("המכשיר מנוהל ומוגן")
                 .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
                 .setOngoing(true)
                 .build();
@@ -86,7 +156,7 @@ public class BlockerService extends Service {
     private void syncDevice() {
         String deviceId = prefs.getString("device_id", "");
         if (deviceId.isEmpty()) {
-            lastStatus = "ממתין לרישום משתמש...";
+            statusMessage = "ממתין לרישום משתמש...";
             return;
         }
 
@@ -97,7 +167,6 @@ public class BlockerService extends Service {
                     appsUploaded = true;
                 }
 
-                // משיכת כל נתוני המכשיר (blocked + restrictions)
                 URL url = new URL(FIREBASE_BASE + "/devices/" + deviceId + ".json");
                 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
                 BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
@@ -131,7 +200,7 @@ public class BlockerService extends Service {
 
                 applyPolicies(blockedList, restrictionsObj);
             } catch (Exception e) {
-                lastStatus = "שגיאת חיבור: " + e.getMessage();
+                statusMessage = "שגיאת סנכרון: " + e.getMessage();
             }
         });
     }
@@ -185,15 +254,14 @@ public class BlockerService extends Service {
     }
 
     private void applyPolicies(List<String> blockedApps, JSONObject restrictions) {
-        boolean isOwner = dpm.isDeviceOwnerApp(getPackageName());
-        String userName = prefs.getString("user_name", "");
-        lastStatus = (isOwner ? "מוגן (Device Owner)" : "חסר Device Owner") + " | " + userName;
+        isOwnerActive = dpm.isDeviceOwnerApp(getPackageName());
+        statusMessage = isOwnerActive ? "המכשיר מוגן ומנוהל" : "ממתין להפעלת הרשאת מנהל";
 
-        int activeRestrictions = 0;
-        if (isOwner) {
+        int activeCount = 0;
+        if (isOwnerActive) {
+            // נעילת הסרה של אפליקציית ההגנה עצמה
             dpm.setUninstallBlocked(adminComponent, getPackageName(), true);
 
-            // 1. החלת הגבלות מערכת לפי המתגים ב-Firebase
             String[] supportedRestrictions = new String[]{
                     UserManager.DISALLOW_INSTALL_APPS,
                     UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
@@ -209,10 +277,9 @@ public class BlockerService extends Service {
             for (String key : supportedRestrictions) {
                 boolean shouldBlock = restrictions.optBoolean(key, false);
                 setRestrictionState(key, shouldBlock);
-                if (shouldBlock) activeRestrictions++;
+                if (shouldBlock) activeCount++;
             }
 
-            // 2. הסתרת אפליקציות חסומות
             PackageManager pm = getPackageManager();
             for (ApplicationInfo app : pm.getInstalledApplications(PackageManager.MATCH_UNINSTALLED_PACKAGES)) {
                 String pkg = app.packageName;
@@ -224,16 +291,34 @@ public class BlockerService extends Service {
                 } catch (Exception ignored) {}
             }
         }
+        activeRestrictionsCount = activeCount;
 
-        lastDetails = "הגבלות מערכת פעילות: " + activeRestrictions + "\n"
-                + (blockedApps.isEmpty()
-                ? "אין אפליקציות חסומות."
-                : "אפליקציות חסומות:\n" + String.join("\n", blockedApps));
+        // תרגום שמות החבילות החסומות לשמות האפליקציות האמיתיים לתצוגה במסך
+        PackageManager pm = getPackageManager();
+        List<String> readableNames = new ArrayList<>();
+        for (String pkg : blockedApps) {
+            try {
+                ApplicationInfo info = pm.getApplicationInfo(pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES);
+                readableNames.add(pm.getApplicationLabel(info).toString());
+            } catch (Exception e) {
+                readableNames.add(pkg);
+            }
+        }
+        Collections.sort(readableNames);
+        blockedAppLabels = readableNames;
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         return START_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        super.onDestroy();
+        if (windowManager != null && floatingBadge != null && floatingBadge.getWindowToken() != null) {
+            windowManager.removeView(floatingBadge);
+        }
     }
 
     @Override
