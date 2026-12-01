@@ -1,316 +1,338 @@
 package com.kiosk.lock;
 
-import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.Service;
+import android.app.admin.DevicePolicyManager;
+import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
-import android.graphics.Typeface;
+import android.graphics.PixelFormat;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
-import android.net.Uri;
 import android.os.Build;
-import android.os.Bundle;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
+import android.os.UserManager;
 import android.provider.Settings;
-import android.text.InputType;
 import android.view.Gravity;
-import android.view.View;
-import android.widget.Button;
-import android.widget.EditText;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
+import android.view.WindowManager;
 import android.widget.TextView;
-import android.widget.Toast;
 
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Iterator;
 import java.util.List;
+import java.util.concurrent.Executors;
 
-public class MainActivity extends Activity {
+public class BlockerService extends Service {
 
+    public static class BlockedAppInfo {
+        public final String label;
+        public final Drawable icon;
+
+        public BlockedAppInfo(String label, Drawable icon) {
+            this.label = label;
+            this.icon = icon;
+        }
+    }
+
+    public static final String FIREBASE_BASE = "https://project-432dd1d4-a508-4c5d-82c-default-rtdb.europe-west1.firebasedatabase.app";
+    public static boolean isOwnerActive = false;
+    public static String statusMessage = "מתחבר לשרת...";
+    public static int activeRestrictionsCount = 0;
+    public static List<BlockedAppInfo> blockedAppsInfo = new ArrayList<>();
+
+    private DevicePolicyManager dpm;
+    private ComponentName adminComponent;
     private SharedPreferences prefs;
-    private LinearLayout registerLayout;
-    private LinearLayout statusLayout;
-
-    private TextView shieldIcon;
-    private TextView statusTitle;
-    private TextView userSubtitle;
-    private TextView restrictionsBadge;
-    private LinearLayout blockedListContainer;
-    private Button overlayPermBtn;
-
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private boolean appsUploaded = false;
+
+    private WindowManager windowManager;
+    private TextView floatingBadge;
 
     @Override
-    protected void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
-
+    public void onCreate() {
+        super.onCreate();
+        dpm = (DevicePolicyManager) getSystemService(Context.DEVICE_POLICY_SERVICE);
+        adminComponent = new ComponentName(this, MyDeviceAdminReceiver.class);
         prefs = getSharedPreferences("kiosk_prefs", MODE_PRIVATE);
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.parseColor("#0B1120"));
-        scroll.setFillViewport(true);
-
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(48, 70, 48, 70);
-        root.setGravity(Gravity.CENTER_HORIZONTAL);
-
-        buildRegisterUI(root);
-        buildDashboardUI(root);
-
-        scroll.addView(root);
-        setContentView(scroll);
-
-        if (prefs.contains("device_id")) {
-            startProtectionMode();
-        } else {
-            registerLayout.setVisibility(View.VISIBLE);
-            statusLayout.setVisibility(View.GONE);
-        }
-    }
-
-    private GradientDrawable createCardBackground(String hexColor, int radiusDp, String strokeColor) {
-        GradientDrawable gd = new GradientDrawable();
-        gd.setColor(Color.parseColor(hexColor));
-        gd.setCornerRadius(radiusDp * getResources().getDisplayMetrics().density);
-        if (strokeColor != null) {
-            gd.setStroke(2, Color.parseColor(strokeColor));
-        }
-        return gd;
-    }
-
-    private void buildRegisterUI(LinearLayout root) {
-        registerLayout = new LinearLayout(this);
-        registerLayout.setOrientation(LinearLayout.VERTICAL);
-        registerLayout.setBackground(createCardBackground("#1E293B", 20, "#334155"));
-        registerLayout.setPadding(48, 60, 48, 60);
-        registerLayout.setGravity(Gravity.CENTER_HORIZONTAL);
-
-        TextView icon = new TextView(this);
-        icon.setText("🛡️");
-        icon.setTextSize(46f);
-        icon.setPadding(0, 0, 0, 16);
-        registerLayout.addView(icon);
-
-        TextView title = new TextView(this);
-        title.setText("הפעלת הגנת מכשיר");
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(22f);
-        title.setTypeface(null, Typeface.BOLD);
-        title.setGravity(Gravity.CENTER);
-        registerLayout.addView(title);
-
-        TextView desc = new TextView(this);
-        desc.setText("הזן את פרטי המשתמש כדי לשייך את המכשיר למערכת הניהול");
-        desc.setTextColor(Color.parseColor("#94A3B8"));
-        desc.setTextSize(14f);
-        desc.setGravity(Gravity.CENTER);
-        desc.setPadding(0, 12, 0, 40);
-        registerLayout.addView(desc);
-
-        EditText nameInput = createStyledInput("שם מלא", InputType.TYPE_CLASS_TEXT);
-        registerLayout.addView(nameInput);
-
-        View spacer1 = new View(this);
-        spacer1.setLayoutParams(new LinearLayout.LayoutParams(1, 24));
-        registerLayout.addView(spacer1);
-
-        EditText phoneInput = createStyledInput("מספר טלפון", InputType.TYPE_CLASS_PHONE);
-        registerLayout.addView(phoneInput);
-
-        View spacer2 = new View(this);
-        spacer2.setLayoutParams(new LinearLayout.LayoutParams(1, 40));
-        registerLayout.addView(spacer2);
-
-        Button saveBtn = new Button(this);
-        saveBtn.setText("הפעל והמשך");
-        saveBtn.setTextColor(Color.WHITE);
-        saveBtn.setTextSize(16f);
-        saveBtn.setTypeface(null, Typeface.BOLD);
-        saveBtn.setBackground(createCardBackground("#0284C7", 14, null));
-        saveBtn.setPadding(0, 28, 0, 28);
-        saveBtn.setOnClickListener(v -> {
-            String name = nameInput.getText().toString().trim();
-            String phone = phoneInput.getText().toString().trim();
-            if (name.isEmpty() || phone.isEmpty()) {
-                Toast.makeText(this, "נא למלא שם מלא ומספר טלפון", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            String cleanId = phone.replaceAll("[^0-9]", "");
-            prefs.edit()
-                    .putString("user_name", name)
-                    .putString("user_phone", phone)
-                    .putString("device_id", cleanId)
-                    .apply();
-
-            startProtectionMode();
-        });
-        registerLayout.addView(saveBtn);
-
-        root.addView(registerLayout);
-    }
-
-    private EditText createStyledInput(String hint, int inputType) {
-        EditText input = new EditText(this);
-        input.setHint(hint);
-        input.setInputType(inputType);
-        input.setHintTextColor(Color.parseColor("#64748B"));
-        input.setTextColor(Color.WHITE);
-        input.setTextSize(16f);
-        input.setPadding(36, 30, 36, 30);
-        input.setBackground(createCardBackground("#0F172A", 12, "#334155"));
-        return input;
-    }
-
-    private void buildDashboardUI(LinearLayout root) {
-        statusLayout = new LinearLayout(this);
-        statusLayout.setOrientation(LinearLayout.VERTICAL);
-        statusLayout.setLayoutParams(new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        // כרטיס סטטוס ראשי
-        LinearLayout topCard = new LinearLayout(this);
-        topCard.setOrientation(LinearLayout.VERTICAL);
-        topCard.setBackground(createCardBackground("#1E293B", 20, "#334155"));
-        topCard.setPadding(44, 48, 44, 48);
-        topCard.setGravity(Gravity.CENTER_HORIZONTAL);
-
-        shieldIcon = new TextView(this);
-        shieldIcon.setText("🛡️");
-        shieldIcon.setTextSize(48f);
-        topCard.addView(shieldIcon);
-
-        statusTitle = new TextView(this);
-        statusTitle.setTextSize(21f);
-        statusTitle.setTypeface(null, Typeface.BOLD);
-        statusTitle.setTextColor(Color.WHITE);
-        statusTitle.setPadding(0, 12, 0, 6);
-        topCard.addView(statusTitle);
-
-        userSubtitle = new TextView(this);
-        userSubtitle.setTextSize(14f);
-        userSubtitle.setTextColor(Color.parseColor("#94A3B8"));
-        topCard.addView(userSubtitle);
-
-        restrictionsBadge = new TextView(this);
-        restrictionsBadge.setTextSize(13f);
-        restrictionsBadge.setTextColor(Color.parseColor("#38BDF8"));
-        restrictionsBadge.setBackground(createCardBackground("#0F172A", 20, "#1E3A8A"));
-        restrictionsBadge.setPadding(32, 12, 32, 12);
-        LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        badgeParams.setMargins(0, 28, 0, 0);
-        restrictionsBadge.setLayoutParams(badgeParams);
-        topCard.addView(restrictionsBadge);
-
-        // כפתור לאישור סמל צף במקרה שחסרה הרשאה ידנית
-        overlayPermBtn = new Button(this);
-        overlayPermBtn.setText("הפעל סמל הגנה צף על המסך");
-        overlayPermBtn.setTextColor(Color.WHITE);
-        overlayPermBtn.setTextSize(13f);
-        overlayPermBtn.setBackground(createCardBackground("#0284C7", 12, null));
-        LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        btnParams.setMargins(0, 28, 0, 0);
-        overlayPermBtn.setLayoutParams(btnParams);
-        overlayPermBtn.setOnClickListener(v -> {
-            Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:" + getPackageName()));
-            startActivity(intent);
-        });
-        topCard.addView(overlayPermBtn);
-
-        statusLayout.addView(topCard);
-
-        // כרטיס רשימת אפליקציות חסומות
-        LinearLayout appsCard = new LinearLayout(this);
-        appsCard.setOrientation(LinearLayout.VERTICAL);
-        appsCard.setBackground(createCardBackground("#1E293B", 20, "#334155"));
-        appsCard.setPadding(44, 40, 44, 40);
-        LinearLayout.LayoutParams appsCardParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        appsCardParams.setMargins(0, 32, 0, 0);
-        appsCard.setLayoutParams(appsCardParams);
-
-        TextView listHeader = new TextView(this);
-        listHeader.setText("אפליקציות חסומות במכשיר");
-        listHeader.setTextColor(Color.WHITE);
-        listHeader.setTextSize(17f);
-        listHeader.setTypeface(null, Typeface.BOLD);
-        listHeader.setPadding(0, 0, 0, 20);
-        appsCard.addView(listHeader);
-
-        blockedListContainer = new LinearLayout(this);
-        blockedListContainer.setOrientation(LinearLayout.VERTICAL);
-        appsCard.addView(blockedListContainer);
-
-        statusLayout.addView(appsCard);
-        root.addView(statusLayout);
-    }
-
-    private void startProtectionMode() {
-        registerLayout.setVisibility(View.GONE);
-        statusLayout.setVisibility(View.VISIBLE);
-
-        Intent serviceIntent = new Intent(this, BlockerService.class);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(serviceIntent);
-        } else {
-            startService(serviceIntent);
-        }
+        startForegroundNotification();
+        setupFloatingWatermark();
 
         handler.post(new Runnable() {
             @Override
             public void run() {
-                refreshUI();
-                handler.postDelayed(this, 2000);
+                syncDevice();
+                updateFloatingWatermark();
+                handler.postDelayed(this, 5000);
             }
         });
     }
 
-    private void refreshUI() {
-        String name = prefs.getString("user_name", "");
-        String phone = prefs.getString("user_phone", "");
-        userSubtitle.setText(name + " • " + phone);
+    private void setupFloatingWatermark() {
+        windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        floatingBadge = new TextView(this);
+        floatingBadge.setText("🛡️ מוגן");
+        floatingBadge.setTextColor(Color.argb(140, 255, 255, 255));
+        floatingBadge.setTextSize(11f);
+        floatingBadge.setPadding(18, 8, 18, 8);
 
-        statusTitle.setText(BlockerService.statusMessage);
-        if (BlockerService.isOwnerActive) {
-            statusTitle.setTextColor(Color.parseColor("#4ADE80")); // ירוק
-            shieldIcon.setText("🛡️");
-        } else {
-            statusTitle.setTextColor(Color.parseColor("#FBBF24")); // צהוב/כתום
-            shieldIcon.setText("⚠️");
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.argb(75, 15, 23, 42));
+        bg.setCornerRadius(30f);
+        bg.setStroke(1, Color.argb(90, 56, 189, 248));
+        floatingBadge.setBackground(bg);
+    }
+
+    private void updateFloatingWatermark() {
+        if (windowManager == null || floatingBadge == null) return;
+
+        if (dpm.isDeviceOwnerApp(getPackageName())) {
+            try {
+                dpm.setPermissionGrantState(
+                        adminComponent,
+                        getPackageName(),
+                        android.Manifest.permission.SYSTEM_ALERT_WINDOW,
+                        DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED
+                );
+            } catch (Exception ignored) {}
         }
 
-        restrictionsBadge.setText("הגבלות מערכת פעילות: " + BlockerService.activeRestrictionsCount);
+        if (Settings.canDrawOverlays(this) && floatingBadge.getWindowToken() == null) {
+            int layoutFlag = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                    ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                    : WindowManager.LayoutParams.TYPE_PHONE;
 
-        // הצגת כפתור הרשאת סמל צף רק אם ההרשאה עדיין לא ניתנה
-        overlayPermBtn.setVisibility(Settings.canDrawOverlays(this) ? View.GONE : View.VISIBLE);
+            WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    layoutFlag,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT
+            );
+            params.gravity = Gravity.TOP | Gravity.START;
+            params.x = 24;
+            params.y = 90;
 
-        blockedListContainer.removeAllViews();
-        List<String> labels = BlockerService.blockedAppLabels;
+            try {
+                windowManager.addView(floatingBadge, params);
+            } catch (Exception ignored) {}
+        }
+    }
 
-        if (labels.isEmpty()) {
-            TextView empty = new TextView(this);
-            empty.setText("אין אפליקציות חסומות כרגע");
-            empty.setTextColor(Color.parseColor("#64748B"));
-            empty.setTextSize(14f);
-            blockedListContainer.addView(empty);
-        } else {
-            for (String appName : labels) {
-                TextView item = new TextView(this);
-                item.setText("🔒  " + appName);
-                item.setTextColor(Color.parseColor("#F8FAFC"));
-                item.setTextSize(15f);
-                item.setPadding(28, 22, 28, 22);
-                item.setBackground(createCardBackground("#0F172A", 12, "#334155"));
+    private void startForegroundNotification() {
+        String channelId = "blocker_channel";
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(
+                    channelId, "שירות הגנת מערכת", NotificationManager.IMPORTANCE_MIN);
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) manager.createNotificationChannel(channel);
+        }
 
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                lp.setMargins(0, 0, 0, 14);
-                item.setLayoutParams(lp);
+        Notification.Builder builder = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                ? new Notification.Builder(this, channelId)
+                : new Notification.Builder(this);
 
-                blockedListContainer.addView(item);
+        Notification notification = builder
+                .setContentTitle("הגנת מערכת פעילה")
+                .setContentText("המכשיר מנוהל ומוגן")
+                .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+                .setOngoing(true)
+                .build();
+
+        startForeground(1, notification);
+    }
+
+    private void syncDevice() {
+        String deviceId = prefs.getString("device_id", "");
+        if (deviceId.isEmpty()) {
+            statusMessage = "ממתין לרישום משתמש...";
+            return;
+        }
+
+        Executors.newSingleThreadExecutor().execute(() -> {
+            try {
+                if (!appsUploaded) {
+                    uploadDeviceInventory(deviceId);
+                    appsUploaded = true;
+                }
+
+                URL url = new URL(FIREBASE_BASE + "/devices/" + deviceId + ".json");
+                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = reader.readLine()) != null) sb.append(line);
+                reader.close();
+
+                String response = sb.toString().trim();
+                List<String> blockedList = new ArrayList<>();
+                JSONObject restrictionsObj = new JSONObject();
+
+                if (!response.equals("null") && !response.isEmpty()) {
+                    JSONObject deviceData = new JSONObject(response);
+
+                    if (deviceData.has("blocked") && !deviceData.isNull("blocked")) {
+                        JSONObject blockedObj = deviceData.getJSONObject("blocked");
+                        Iterator<String> keys = blockedObj.keys();
+                        while (keys.hasNext()) {
+                            String encodedPkg = keys.next();
+                            if (blockedObj.optBoolean(encodedPkg, false)) {
+                                blockedList.add(encodedPkg.replace("_", "."));
+                            }
+                        }
+                    }
+
+                    if (deviceData.has("restrictions") && !deviceData.isNull("restrictions")) {
+                        restrictionsObj = deviceData.getJSONObject("restrictions");
+                    }
+                }
+
+                applyPolicies(blockedList, restrictionsObj);
+            } catch (Exception e) {
+                statusMessage = "שגיאת סנכרון: " + e.getMessage();
+            }
+        });
+    }
+
+    private void uploadDeviceInventory(String deviceId) throws Exception {
+        PackageManager pm = getPackageManager();
+        JSONObject payload = new JSONObject();
+        payload.put("name", prefs.getString("user_name", ""));
+        payload.put("phone", prefs.getString("user_phone", ""));
+        payload.put("last_seen", System.currentTimeMillis());
+
+        JSONObject appsMap = new JSONObject();
+        for (ApplicationInfo app : pm.getInstalledApplications(PackageManager.MATCH_UNINSTALLED_PACKAGES)) {
+            String pkg = app.packageName;
+            if (pkg.equals(getPackageName())) continue;
+
+            boolean isRelevant = (app.flags & ApplicationInfo.FLAG_SYSTEM) == 0
+                    || pkg.equals("com.android.vending")
+                    || pkg.equals("com.android.chrome")
+                    || pkg.equals("com.google.android.googlequicksearchbox")
+                    || pkg.equals("com.google.android.youtube");
+
+            if (isRelevant) {
+                String label = pm.getApplicationLabel(app).toString();
+                appsMap.put(pkg.replace(".", "_"), label);
             }
         }
+        payload.put("installed_apps", appsMap);
+
+        URL url = new URL(FIREBASE_BASE + "/devices/" + deviceId + ".json");
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setRequestMethod("POST");
+        conn.setRequestProperty("X-HTTP-Method-Override", "PATCH");
+        conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+        conn.setDoOutput(true);
+
+        try (OutputStream os = conn.getOutputStream()) {
+            os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        conn.getResponseCode();
+    }
+
+    private void setRestrictionState(String restrictionKey, boolean block) {
+        try {
+            if (block) {
+                dpm.addUserRestriction(adminComponent, restrictionKey);
+            } else {
+                dpm.clearUserRestriction(adminComponent, restrictionKey);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void applyPolicies(List<String> blockedApps, JSONObject restrictions) {
+        isOwnerActive = dpm.isDeviceOwnerApp(getPackageName());
+        statusMessage = isOwnerActive ? "המכשיר מוגן ומנוהל" : "ממתין להפעלת הרשאת מנהל";
+
+        int activeCount = 0;
+        if (isOwnerActive) {
+            dpm.setUninstallBlocked(adminComponent, getPackageName(), true);
+
+            String[] supportedRestrictions = new String[]{
+                    UserManager.DISALLOW_INSTALL_APPS,
+                    UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
+                    UserManager.DISALLOW_UNINSTALL_APPS,
+                    UserManager.DISALLOW_DEBUGGING_FEATURES,
+                    UserManager.DISALLOW_FACTORY_RESET,
+                    UserManager.DISALLOW_SAFE_BOOT,
+                    UserManager.DISALLOW_USB_FILE_TRANSFER,
+                    UserManager.DISALLOW_MODIFY_ACCOUNTS,
+                    UserManager.DISALLOW_CONFIG_WIFI
+            };
+
+            for (String key : supportedRestrictions) {
+                boolean shouldBlock = restrictions.optBoolean(key, false);
+                setRestrictionState(key, shouldBlock);
+                if (shouldBlock) activeCount++;
+            }
+
+            PackageManager pm = getPackageManager();
+            for (ApplicationInfo app : pm.getInstalledApplications(PackageManager.MATCH_UNINSTALLED_PACKAGES)) {
+                String pkg = app.packageName;
+                if (pkg.equals(getPackageName())) continue;
+
+                boolean shouldHide = blockedApps.contains(pkg);
+                try {
+                    dpm.setApplicationHidden(adminComponent, pkg, shouldHide);
+                } catch (Exception ignored) {}
+            }
+        }
+        activeRestrictionsCount = activeCount;
+
+        // שליפת שם ואייקון אמיתי לכל אפליקציה חסומה
+        PackageManager pm = getPackageManager();
+        List<BlockedAppInfo> infoList = new ArrayList<>();
+        for (String pkg : blockedApps) {
+            try {
+                ApplicationInfo info = pm.getApplicationInfo(pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES);
+                String label = pm.getApplicationLabel(info).toString();
+                Drawable icon = pm.getApplicationIcon(info);
+                infoList.add(new BlockedAppInfo(label, icon));
+            } catch (Exception e) {
+                infoList.add(new BlockedAppInfo(pkg, pm.getDefaultActivityIcon()));
+            }
+        }
+        infoList.sort(Comparator.comparing(a -> a.label));
+        blockedAppsInfo = infoList;
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        return START_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        super.onDestroy();
+        if (windowManager != null && floatingBadge != null && floatingBadge.getWindowToken() != null) {
+            windowManager.removeView(floatingBadge);
+        }
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
     }
 }
