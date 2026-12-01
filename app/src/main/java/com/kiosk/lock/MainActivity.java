@@ -4,15 +4,12 @@ import android.app.Activity;
 import android.app.admin.DevicePolicyManager;
 import android.content.ComponentName;
 import android.content.Context;
-import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.UserManager;
-import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -34,8 +31,8 @@ public class MainActivity extends Activity {
 
     private DevicePolicyManager dpm;
     private ComponentName adminComponent;
-    private LinearLayout appsContainer;
     private TextView statusText;
+    private TextView detailsText;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     @Override
@@ -46,20 +43,22 @@ public class MainActivity extends Activity {
         adminComponent = new ComponentName(this, MyDeviceAdminReceiver.class);
 
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.BLACK);
+        scroll.setBackgroundColor(Color.parseColor("#121212"));
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(40, 60, 40, 60);
 
         statusText = new TextView(this);
         statusText.setTextColor(Color.WHITE);
-        statusText.setTextSize(18f);
-        statusText.setText("מתחבר ל-Firebase...");
+        statusText.setTextSize(20f);
+        statusText.setText("מתחבר לשרת...");
         root.addView(statusText);
 
-        appsContainer = new LinearLayout(this);
-        appsContainer.setOrientation(LinearLayout.VERTICAL);
-        root.addView(appsContainer);
+        detailsText = new TextView(this);
+        detailsText.setTextColor(Color.LTGRAY);
+        detailsText.setTextSize(15f);
+        detailsText.setPadding(0, 30, 0, 0);
+        root.addView(detailsText);
 
         scroll.addView(root);
         setContentView(scroll);
@@ -67,24 +66,17 @@ public class MainActivity extends Activity {
         handler.post(new Runnable() {
             @Override
             public void run() {
-                checkFirebase();
+                syncWithFirebase();
                 handler.postDelayed(this, 5000);
             }
         });
     }
 
-    private void checkFirebase() {
+    private void syncWithFirebase() {
         Executors.newSingleThreadExecutor().execute(() -> {
             try {
                 URL url = new URL(FIREBASE_URL);
                 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                int responseCode = conn.getResponseCode();
-
-                if (responseCode != 200) {
-                    handler.post(() -> statusText.setText("שגיאת שרת Firebase (קוד " + responseCode + ") - בדוק Rules"));
-                    return;
-                }
-
                 BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
                 StringBuilder sb = new StringBuilder();
                 String line;
@@ -93,83 +85,51 @@ public class MainActivity extends Activity {
 
                 String response = sb.toString().trim();
                 if (response.equals("null") || response.isEmpty()) {
-                    handler.post(() -> statusText.setText("מחובר! אך מסד הנתונים ריק (הוסף is_locked ו-allowed_apps)"));
+                    handler.post(() -> statusText.setText("מחובר - אין הגדרות חסימה"));
                     return;
                 }
 
                 JSONObject data = new JSONObject(response);
-                boolean isLocked = data.optBoolean("is_locked", true);
-                String allowedStr = data.optString("allowed_apps", "");
-                List<String> allowedList = allowedStr.isEmpty()
-                        ? new ArrayList<>()
-                        : Arrays.asList(allowedStr.split(","));
+                String blockedStr = data.optString("blocked_apps", "");
+                List<String> blockedList = new ArrayList<>();
+                if (!blockedStr.isEmpty()) {
+                    for (String s : blockedStr.split(",")) {
+                        if (!s.trim().isEmpty()) blockedList.add(s.trim());
+                    }
+                }
 
-                handler.post(() -> updateLockState(isLocked, allowedList));
+                handler.post(() -> applyBlocking(blockedList));
             } catch (Exception e) {
-                handler.post(() -> statusText.setText("שגיאה: " + e.getMessage()));
+                handler.post(() -> statusText.setText("שגיאת חיבור: " + e.getMessage()));
             }
         });
     }
 
-    private void updateLockState(boolean isLocked, List<String> allowedApps) {
+    private void applyBlocking(List<String> blockedApps) {
         boolean isOwner = dpm.isDeviceOwnerApp(getPackageName());
-        statusText.setText((isOwner ? "מוגן (Device Owner)" : "לא מוגדר כ-Owner")
-                + (isLocked ? " | נעול" : " | פתוח"));
+        statusText.setText(isOwner ? "מצב חסימה פעיל (Device Owner)" : "חסרה הרשאת Device Owner");
 
         if (isOwner) {
-            dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_SAFE_BOOT);
-            dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_FACTORY_RESET);
+            // מניעת הסרה של אפליקציית החסימה עצמה
+            dpm.setUninstallBlocked(adminComponent, getPackageName(), true);
 
             PackageManager pm = getPackageManager();
             for (ApplicationInfo app : pm.getInstalledApplications(PackageManager.MATCH_UNINSTALLED_PACKAGES)) {
                 String pkg = app.packageName;
-                if (pkg.equals(getPackageName()) || pkg.startsWith("com.android.systemui")) continue;
+                if (pkg.equals(getPackageName())) continue;
 
-                boolean canHide = (app.flags & ApplicationInfo.FLAG_SYSTEM) == 0
-                        || pkg.equals("com.android.vending")
-                        || pkg.equals("com.google.android.googlequicksearchbox")
-                        || pkg.equals("com.android.chrome");
-
-                if (canHide) {
-                    boolean hide = isLocked && !allowedApps.contains(pkg.trim());
-                    dpm.setApplicationHidden(adminComponent, pkg, hide);
-                }
-            }
-
-            List<String> lockPackages = new ArrayList<>();
-            lockPackages.add(getPackageName());
-            for (String p : allowedApps) {
-                if (!p.trim().isEmpty()) lockPackages.add(p.trim());
-            }
-            dpm.setLockTaskPackages(adminComponent, lockPackages.toArray(new String[0]));
-
-            if (isLocked) {
-                startLockTask();
-            } else {
-                try { stopLockTask(); } catch (Exception ignored) {}
+                // מסתיר רק אפליקציות שמופיעות ברשימת החסומות, ומחזיר את כל השאר
+                boolean shouldHide = blockedApps.contains(pkg);
+                try {
+                    dpm.setApplicationHidden(adminComponent, pkg, shouldHide);
+                } catch (Exception ignored) {}
             }
         }
 
-        appsContainer.removeAllViews();
-        PackageManager pm = getPackageManager();
-        for (String rawPkg : allowedApps) {
-            String pkg = rawPkg.trim();
-            if (pkg.isEmpty()) continue;
-
-            Button btn = new Button(this);
-            try {
-                btn.setText(pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)));
-            } catch (Exception e) {
-                btn.setText(pkg);
-            }
-            btn.setOnClickListener(v -> {
-                Intent launch = pm.getLaunchIntentForPackage(pkg);
-                if (launch != null) startActivity(launch);
-            });
-            appsContainer.addView(btn);
+        if (blockedApps.isEmpty()) {
+            detailsText.setText("אין אפליקציות חסומות כרגע.");
+        } else {
+            detailsText.setText("אפליקציות חסומות כרגע:\n" + String.join("\n", blockedApps));
         }
     }
-
-    @Override
-    public void onBackPressed() { }
 }
