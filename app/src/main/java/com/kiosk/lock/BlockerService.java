@@ -171,10 +171,9 @@ public class BlockerService extends Service {
 
         Executors.newSingleThreadExecutor().execute(() -> {
             try {
-                if (!appsUploaded) {
-                    uploadDeviceInventory(deviceId);
-                    appsUploaded = true;
-                }
+                // עדכון חותמת זמן "מחובר כעת" בכל סנכרון
+                sendPatch(FIREBASE_BASE + "/devices/" + deviceId + ".json",
+                        "{\"last_seen\":" + System.currentTimeMillis() + "}");
 
                 URL url = new URL(FIREBASE_BASE + "/devices/" + deviceId + ".json");
                 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
@@ -190,6 +189,21 @@ public class BlockerService extends Service {
 
                 if (!response.equals("null") && !response.isEmpty()) {
                     JSONObject deviceData = new JSONObject(response);
+
+                    // בדיקת פקודות מיידיות מפאנל הניהול
+                    if (deviceData.has("commands") && !deviceData.isNull("commands")) {
+                        JSONObject cmds = deviceData.getJSONObject("commands");
+                        if (cmds.optBoolean("lock_now", false)) {
+                            if (dpm.isDeviceOwnerApp(getPackageName()) || dpm.isAdminActive(adminComponent)) {
+                                dpm.lockNow();
+                            }
+                            sendPatch(FIREBASE_BASE + "/devices/" + deviceId + "/commands.json", "{\"lock_now\":false}");
+                        }
+                        if (cmds.optBoolean("refresh_apps", false)) {
+                            appsUploaded = false;
+                            sendPatch(FIREBASE_BASE + "/devices/" + deviceId + "/commands.json", "{\"refresh_apps\":false}");
+                        }
+                    }
 
                     if (deviceData.has("blocked") && !deviceData.isNull("blocked")) {
                         JSONObject blockedObj = deviceData.getJSONObject("blocked");
@@ -207,11 +221,29 @@ public class BlockerService extends Service {
                     }
                 }
 
+                if (!appsUploaded) {
+                    uploadDeviceInventory(deviceId);
+                    appsUploaded = true;
+                }
+
                 applyPolicies(blockedList, restrictionsObj);
             } catch (Exception e) {
                 statusMessage = "שגיאת סנכרון: " + e.getMessage();
             }
         });
+    }
+
+    private void sendPatch(String targetUrl, String jsonBody) throws Exception {
+        URL url = new URL(targetUrl);
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setRequestMethod("POST");
+        conn.setRequestProperty("X-HTTP-Method-Override", "PATCH");
+        conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+        conn.setDoOutput(true);
+        try (OutputStream os = conn.getOutputStream()) {
+            os.write(jsonBody.getBytes(StandardCharsets.UTF_8));
+        }
+        conn.getResponseCode();
     }
 
     private void uploadDeviceInventory(String deviceId) throws Exception {
@@ -239,17 +271,7 @@ public class BlockerService extends Service {
         }
         payload.put("installed_apps", appsMap);
 
-        URL url = new URL(FIREBASE_BASE + "/devices/" + deviceId + ".json");
-        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-        conn.setRequestMethod("POST");
-        conn.setRequestProperty("X-HTTP-Method-Override", "PATCH");
-        conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-        conn.setDoOutput(true);
-
-        try (OutputStream os = conn.getOutputStream()) {
-            os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
-        }
-        conn.getResponseCode();
+        sendPatch(FIREBASE_BASE + "/devices/" + deviceId + ".json", payload.toString());
     }
 
     private void setRestrictionState(String restrictionKey, boolean block) {
@@ -301,7 +323,6 @@ public class BlockerService extends Service {
         }
         activeRestrictionsCount = activeCount;
 
-        // שליפת שם ואייקון אמיתי לכל אפליקציה חסומה
         PackageManager pm = getPackageManager();
         List<BlockedAppInfo> infoList = new ArrayList<>();
         for (String pkg : blockedApps) {
