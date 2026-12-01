@@ -1,1 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- רקע מעוגל כהה -->
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M24,4 L84,4 A20,20 0 0,1 104,24 L104,84 A20,20 0 0,1 84,104 L24,104 A20,20 0 0,1 4,84 L4,24 A20,20 0 0,1 24,4 Z" />
+
+    <!-- מסגרת עדינה -->
+    <path
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="2"
+        android:pathData="M24,6 L84,6 A18,18 0 0,1 102,24 L102,84 A18,18 0 0,1 84,102 L24,102 A18,18 0 0,1 6,84 L6,24 A18,18 0 0,1 24,6 Z" />
+
+    <!-- צורת מגן הגנה -->
+    <path
+        android:fillColor="#0284C7"
+        android:pathData="M54,22 L28,33 L28,53 C28,70.5 39.1,86.7 54,91 C68.9,86.7 80,70.5 80,53 L80,33 L54,22 Z" />
+
+    <!-- הדגשת תכלת בחצי השמאלי של המגן -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M54,22 L28,33 L28,53 C28,70.5 39.1,86.7 54,91 L54,22 Z" />
+
+    <!-- סימן V לבן במרכז המגן -->
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M43,55 L51,63 L66,46" />
+</vector>
 
