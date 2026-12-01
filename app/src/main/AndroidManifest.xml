@@ -12,6 +12,7 @@
 
     <application
         android:allowBackup="false"
+        android:icon="@drawable/ic_launcher"
         android:label="App Blocker"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
 
