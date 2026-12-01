@@ -15,6 +15,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.UserManager;
 
 import org.json.JSONObject;
 
@@ -91,14 +92,13 @@ public class BlockerService extends Service {
 
         Executors.newSingleThreadExecutor().execute(() -> {
             try {
-                // 1. העלאת פרטי המכשיר ורשימת האפליקציות פעם אחת בכל הפעלת שירות
                 if (!appsUploaded) {
                     uploadDeviceInventory(deviceId);
                     appsUploaded = true;
                 }
 
-                // 2. משיכת רשימת החסימות של המכשיר הספציפי הזה
-                URL url = new URL(FIREBASE_BASE + "/devices/" + deviceId + "/blocked.json");
+                // משיכת כל נתוני המכשיר (blocked + restrictions)
+                URL url = new URL(FIREBASE_BASE + "/devices/" + deviceId + ".json");
                 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
                 BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
                 StringBuilder sb = new StringBuilder();
@@ -108,20 +108,28 @@ public class BlockerService extends Service {
 
                 String response = sb.toString().trim();
                 List<String> blockedList = new ArrayList<>();
+                JSONObject restrictionsObj = new JSONObject();
 
                 if (!response.equals("null") && !response.isEmpty()) {
-                    JSONObject blockedObj = new JSONObject(response);
-                    Iterator<String> keys = blockedObj.keys();
-                    while (keys.hasNext()) {
-                        String encodedPkg = keys.next();
-                        if (blockedObj.optBoolean(encodedPkg, false)) {
-                            // המרה חזרה מקו תחתון לנקודה
-                            blockedList.add(encodedPkg.replace("_", "."));
+                    JSONObject deviceData = new JSONObject(response);
+
+                    if (deviceData.has("blocked") && !deviceData.isNull("blocked")) {
+                        JSONObject blockedObj = deviceData.getJSONObject("blocked");
+                        Iterator<String> keys = blockedObj.keys();
+                        while (keys.hasNext()) {
+                            String encodedPkg = keys.next();
+                            if (blockedObj.optBoolean(encodedPkg, false)) {
+                                blockedList.add(encodedPkg.replace("_", "."));
+                            }
                         }
+                    }
+
+                    if (deviceData.has("restrictions") && !deviceData.isNull("restrictions")) {
+                        restrictionsObj = deviceData.getJSONObject("restrictions");
                     }
                 }
 
-                applyBlocking(blockedList);
+                applyPolicies(blockedList, restrictionsObj);
             } catch (Exception e) {
                 lastStatus = "שגיאת חיבור: " + e.getMessage();
             }
@@ -140,7 +148,6 @@ public class BlockerService extends Service {
             String pkg = app.packageName;
             if (pkg.equals(getPackageName())) continue;
 
-            // מעלה אפליקציות מותקנות + Google Play + Chrome + Google
             boolean isRelevant = (app.flags & ApplicationInfo.FLAG_SYSTEM) == 0
                     || pkg.equals("com.android.vending")
                     || pkg.equals("com.android.chrome")
@@ -149,13 +156,11 @@ public class BlockerService extends Service {
 
             if (isRelevant) {
                 String label = pm.getApplicationLabel(app).toString();
-                // ב-Firebase מפתחות לא יכולים להכיל נקודה, לכן מחליפים ב-_
                 appsMap.put(pkg.replace(".", "_"), label);
             }
         }
         payload.put("installed_apps", appsMap);
 
-        // שימוש ב-PATCH כדי לעדכן רק את הפרטים והרשימה בלי לדרוס את החסימות הקיימות
         URL url = new URL(FIREBASE_BASE + "/devices/" + deviceId + ".json");
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
@@ -169,14 +174,45 @@ public class BlockerService extends Service {
         conn.getResponseCode();
     }
 
-    private void applyBlocking(List<String> blockedApps) {
+    private void setRestrictionState(String restrictionKey, boolean block) {
+        try {
+            if (block) {
+                dpm.addUserRestriction(adminComponent, restrictionKey);
+            } else {
+                dpm.clearUserRestriction(adminComponent, restrictionKey);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void applyPolicies(List<String> blockedApps, JSONObject restrictions) {
         boolean isOwner = dpm.isDeviceOwnerApp(getPackageName());
         String userName = prefs.getString("user_name", "");
         lastStatus = (isOwner ? "מוגן (Device Owner)" : "חסר Device Owner") + " | " + userName;
 
+        int activeRestrictions = 0;
         if (isOwner) {
             dpm.setUninstallBlocked(adminComponent, getPackageName(), true);
 
+            // 1. החלת הגבלות מערכת לפי המתגים ב-Firebase
+            String[] supportedRestrictions = new String[]{
+                    UserManager.DISALLOW_INSTALL_APPS,
+                    UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
+                    UserManager.DISALLOW_UNINSTALL_APPS,
+                    UserManager.DISALLOW_DEBUGGING_FEATURES,
+                    UserManager.DISALLOW_FACTORY_RESET,
+                    UserManager.DISALLOW_SAFE_BOOT,
+                    UserManager.DISALLOW_USB_FILE_TRANSFER,
+                    UserManager.DISALLOW_MODIFY_ACCOUNTS,
+                    UserManager.DISALLOW_CONFIG_WIFI
+            };
+
+            for (String key : supportedRestrictions) {
+                boolean shouldBlock = restrictions.optBoolean(key, false);
+                setRestrictionState(key, shouldBlock);
+                if (shouldBlock) activeRestrictions++;
+            }
+
+            // 2. הסתרת אפליקציות חסומות
             PackageManager pm = getPackageManager();
             for (ApplicationInfo app : pm.getInstalledApplications(PackageManager.MATCH_UNINSTALLED_PACKAGES)) {
                 String pkg = app.packageName;
@@ -189,9 +225,10 @@ public class BlockerService extends Service {
             }
         }
 
-        lastDetails = blockedApps.isEmpty()
-                ? "כל האפליקציות פתוחות כרגע."
-                : "אפליקציות חסומות כרגע:\n" + String.join("\n", blockedApps);
+        lastDetails = "הגבלות מערכת פעילות: " + activeRestrictions + "\n"
+                + (blockedApps.isEmpty()
+                ? "אין אפליקציות חסומות."
+                : "אפליקציות חסומות:\n" + String.join("\n", blockedApps));
     }
 
     @Override
