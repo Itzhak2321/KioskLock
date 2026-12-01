@@ -17,6 +17,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -68,10 +69,14 @@ public class MainActivity extends Activity {
         }
     }
 
+    private int dp(int value) {
+        return (int) (value * getResources().getDisplayMetrics().density);
+    }
+
     private GradientDrawable createCardBackground(String hexColor, int radiusDp, String strokeColor) {
         GradientDrawable gd = new GradientDrawable();
         gd.setColor(Color.parseColor(hexColor));
-        gd.setCornerRadius(radiusDp * getResources().getDisplayMetrics().density);
+        gd.setCornerRadius(dp(radiusDp));
         if (strokeColor != null) {
             gd.setStroke(2, Color.parseColor(strokeColor));
         }
@@ -82,13 +87,13 @@ public class MainActivity extends Activity {
         registerLayout = new LinearLayout(this);
         registerLayout.setOrientation(LinearLayout.VERTICAL);
         registerLayout.setBackground(createCardBackground("#1E293B", 20, "#334155"));
-        registerLayout.setPadding(48, 60, 48, 60);
+        registerLayout.setPadding(dp(24), dp(30), dp(24), dp(30));
         registerLayout.setGravity(Gravity.CENTER_HORIZONTAL);
 
         TextView icon = new TextView(this);
         icon.setText("🛡️");
         icon.setTextSize(46f);
-        icon.setPadding(0, 0, 0, 16);
+        icon.setPadding(0, 0, 0, dp(8));
         registerLayout.addView(icon);
 
         TextView title = new TextView(this);
@@ -104,21 +109,21 @@ public class MainActivity extends Activity {
         desc.setTextColor(Color.parseColor("#94A3B8"));
         desc.setTextSize(14f);
         desc.setGravity(Gravity.CENTER);
-        desc.setPadding(0, 12, 0, 40);
+        desc.setPadding(0, dp(6), 0, dp(20));
         registerLayout.addView(desc);
 
         EditText nameInput = createStyledInput("שם מלא", InputType.TYPE_CLASS_TEXT);
         registerLayout.addView(nameInput);
 
         View spacer1 = new View(this);
-        spacer1.setLayoutParams(new LinearLayout.LayoutParams(1, 24));
+        spacer1.setLayoutParams(new LinearLayout.LayoutParams(1, dp(12)));
         registerLayout.addView(spacer1);
 
         EditText phoneInput = createStyledInput("מספר טלפון", InputType.TYPE_CLASS_PHONE);
         registerLayout.addView(phoneInput);
 
         View spacer2 = new View(this);
-        spacer2.setLayoutParams(new LinearLayout.LayoutParams(1, 40));
+        spacer2.setLayoutParams(new LinearLayout.LayoutParams(1, dp(20)));
         registerLayout.addView(spacer2);
 
         Button saveBtn = new Button(this);
@@ -127,7 +132,7 @@ public class MainActivity extends Activity {
         saveBtn.setTextSize(16f);
         saveBtn.setTypeface(null, Typeface.BOLD);
         saveBtn.setBackground(createCardBackground("#0284C7", 14, null));
-        saveBtn.setPadding(0, 28, 0, 28);
+        saveBtn.setPadding(0, dp(14), 0, dp(14));
         saveBtn.setOnClickListener(v -> {
             String name = nameInput.getText().toString().trim();
             String phone = phoneInput.getText().toString().trim();
@@ -156,7 +161,7 @@ public class MainActivity extends Activity {
         input.setHintTextColor(Color.parseColor("#64748B"));
         input.setTextColor(Color.WHITE);
         input.setTextSize(16f);
-        input.setPadding(36, 30, 36, 30);
+        input.setPadding(dp(18), dp(14), dp(18), dp(14));
         input.setBackground(createCardBackground("#0F172A", 12, "#334155"));
         return input;
     }
@@ -171,7 +176,7 @@ public class MainActivity extends Activity {
         LinearLayout topCard = new LinearLayout(this);
         topCard.setOrientation(LinearLayout.VERTICAL);
         topCard.setBackground(createCardBackground("#1E293B", 20, "#334155"));
-        topCard.setPadding(44, 48, 44, 48);
+        topCard.setPadding(dp(22), dp(24), dp(22), dp(24));
         topCard.setGravity(Gravity.CENTER_HORIZONTAL);
 
         shieldIcon = new TextView(this);
@@ -183,7 +188,7 @@ public class MainActivity extends Activity {
         statusTitle.setTextSize(21f);
         statusTitle.setTypeface(null, Typeface.BOLD);
         statusTitle.setTextColor(Color.WHITE);
-        statusTitle.setPadding(0, 12, 0, 6);
+        statusTitle.setPadding(0, dp(6), 0, dp(4));
         topCard.addView(statusTitle);
 
         userSubtitle = new TextView(this);
@@ -195,14 +200,13 @@ public class MainActivity extends Activity {
         restrictionsBadge.setTextSize(13f);
         restrictionsBadge.setTextColor(Color.parseColor("#38BDF8"));
         restrictionsBadge.setBackground(createCardBackground("#0F172A", 20, "#1E3A8A"));
-        restrictionsBadge.setPadding(32, 12, 32, 12);
+        restrictionsBadge.setPadding(dp(16), dp(6), dp(16), dp(6));
         LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        badgeParams.setMargins(0, 28, 0, 0);
+        badgeParams.setMargins(0, dp(14), 0, 0);
         restrictionsBadge.setLayoutParams(badgeParams);
         topCard.addView(restrictionsBadge);
 
-        // כפתור לאישור סמל צף במקרה שחסרה הרשאה ידנית
         overlayPermBtn = new Button(this);
         overlayPermBtn.setText("הפעל סמל הגנה צף על המסך");
         overlayPermBtn.setTextColor(Color.WHITE);
@@ -210,7 +214,7 @@ public class MainActivity extends Activity {
         overlayPermBtn.setBackground(createCardBackground("#0284C7", 12, null));
         LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        btnParams.setMargins(0, 28, 0, 0);
+        btnParams.setMargins(0, dp(14), 0, 0);
         overlayPermBtn.setLayoutParams(btnParams);
         overlayPermBtn.setOnClickListener(v -> {
             Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -225,10 +229,10 @@ public class MainActivity extends Activity {
         LinearLayout appsCard = new LinearLayout(this);
         appsCard.setOrientation(LinearLayout.VERTICAL);
         appsCard.setBackground(createCardBackground("#1E293B", 20, "#334155"));
-        appsCard.setPadding(44, 40, 44, 40);
+        appsCard.setPadding(dp(20), dp(20), dp(20), dp(20));
         LinearLayout.LayoutParams appsCardParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        appsCardParams.setMargins(0, 32, 0, 0);
+        appsCardParams.setMargins(0, dp(16), 0, 0);
         appsCard.setLayoutParams(appsCardParams);
 
         TextView listHeader = new TextView(this);
@@ -236,7 +240,7 @@ public class MainActivity extends Activity {
         listHeader.setTextColor(Color.WHITE);
         listHeader.setTextSize(17f);
         listHeader.setTypeface(null, Typeface.BOLD);
-        listHeader.setPadding(0, 0, 0, 20);
+        listHeader.setPadding(0, 0, 0, dp(14));
         appsCard.addView(listHeader);
 
         blockedListContainer = new LinearLayout(this);
@@ -274,42 +278,67 @@ public class MainActivity extends Activity {
 
         statusTitle.setText(BlockerService.statusMessage);
         if (BlockerService.isOwnerActive) {
-            statusTitle.setTextColor(Color.parseColor("#4ADE80")); // ירוק
+            statusTitle.setTextColor(Color.parseColor("#4ADE80"));
             shieldIcon.setText("🛡️");
         } else {
-            statusTitle.setTextColor(Color.parseColor("#FBBF24")); // צהוב/כתום
+            statusTitle.setTextColor(Color.parseColor("#FBBF24"));
             shieldIcon.setText("⚠️");
         }
 
         restrictionsBadge.setText("הגבלות מערכת פעילות: " + BlockerService.activeRestrictionsCount);
-
-        // הצגת כפתור הרשאת סמל צף רק אם ההרשאה עדיין לא ניתנה
         overlayPermBtn.setVisibility(Settings.canDrawOverlays(this) ? View.GONE : View.VISIBLE);
 
         blockedListContainer.removeAllViews();
-        List<String> labels = BlockerService.blockedAppLabels;
+        List<BlockerService.BlockedAppInfo> apps = BlockerService.blockedAppsInfo;
 
-        if (labels.isEmpty()) {
+        if (apps.isEmpty()) {
             TextView empty = new TextView(this);
             empty.setText("אין אפליקציות חסומות כרגע");
             empty.setTextColor(Color.parseColor("#64748B"));
             empty.setTextSize(14f);
             blockedListContainer.addView(empty);
         } else {
-            for (String appName : labels) {
-                TextView item = new TextView(this);
-                item.setText("🔒  " + appName);
-                item.setTextColor(Color.parseColor("#F8FAFC"));
-                item.setTextSize(15f);
-                item.setPadding(28, 22, 28, 22);
-                item.setBackground(createCardBackground("#0F172A", 12, "#334155"));
+            for (BlockerService.BlockedAppInfo app : apps) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(14), dp(12), dp(14), dp(12));
+                row.setBackground(createCardBackground("#0F172A", 14, "#334155"));
 
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                lp.setMargins(0, 0, 0, 14);
-                item.setLayoutParams(lp);
+                rowLp.setMargins(0, 0, 0, dp(10));
+                row.setLayoutParams(rowLp);
 
-                blockedListContainer.addView(item);
+                // אייקון האפליקציה
+                ImageView iconView = new ImageView(this);
+                iconView.setImageDrawable(app.icon);
+                LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+                iconLp.setMarginEnd(dp(14));
+                iconView.setLayoutParams(iconLp);
+                row.addView(iconView);
+
+                // שם האפליקציה
+                TextView nameView = new TextView(this);
+                nameView.setText(app.label);
+                nameView.setTextColor(Color.parseColor("#F8FAFC"));
+                nameView.setTextSize(15f);
+                nameView.setTypeface(null, Typeface.BOLD);
+                LinearLayout.LayoutParams nameLp = new LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                nameView.setLayoutParams(nameLp);
+                row.addView(nameView);
+
+                // תגית נעילה אדומה עדינה
+                TextView lockBadge = new TextView(this);
+                lockBadge.setText("🔒 חסום");
+                lockBadge.setTextColor(Color.parseColor("#FCA5A5"));
+                lockBadge.setTextSize(12f);
+                lockBadge.setPadding(dp(10), dp(4), dp(10), dp(4));
+                lockBadge.setBackground(createCardBackground("#450A0A", 10, "#991B1B"));
+                row.addView(lockBadge);
+
+                blockedListContainer.addView(row);
             }
         }
     }
