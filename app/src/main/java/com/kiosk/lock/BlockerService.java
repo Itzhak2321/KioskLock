@@ -81,6 +81,21 @@ public class BlockerService extends Service {
     private TextView floatingBadge;
     private View messageOverlay;
 
+    private static final String[] ALL_RESTRICTIONS = new String[]{
+            UserManager.DISALLOW_INSTALL_APPS,
+            UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
+            UserManager.DISALLOW_UNINSTALL_APPS,
+            UserManager.DISALLOW_DEBUGGING_FEATURES,
+            UserManager.DISALLOW_FACTORY_RESET,
+            UserManager.DISALLOW_SAFE_BOOT,
+            UserManager.DISALLOW_USB_FILE_TRANSFER,
+            UserManager.DISALLOW_MODIFY_ACCOUNTS,
+            UserManager.DISALLOW_CONFIG_WIFI,
+            UserManager.DISALLOW_CONFIG_TETHERING,
+            UserManager.DISALLOW_BLUETOOTH,
+            UserManager.DISALLOW_SHARE_LOCATION
+    };
+
     @Override
     public void onCreate() {
         super.onCreate();
@@ -151,6 +166,49 @@ public class BlockerService extends Service {
             try {
                 windowManager.addView(floatingBadge, params);
             } catch (Exception ignored) {}
+        }
+    }
+
+    private void releaseDeviceOwnership(String deviceId) {
+        try {
+            if (dpm.isDeviceOwnerApp(getPackageName())) {
+                // 1. ביטול חסימת הסרה
+                dpm.setUninstallBlocked(adminComponent, getPackageName(), false);
+                // 2. פתיחת מצלמה
+                dpm.setCameraDisabled(adminComponent, false);
+                // 3. ניקוי כל הגבלות המערכת
+                for (String key : ALL_RESTRICTIONS) {
+                    try {
+                        dpm.clearUserRestriction(adminComponent, key);
+                    } catch (Exception ignored) {}
+                }
+                // 4. החזרת כל האפליקציות שהוסתרו
+                PackageManager pm = getPackageManager();
+                for (ApplicationInfo app : pm.getInstalledApplications(PackageManager.MATCH_UNINSTALLED_PACKAGES)) {
+                    try {
+                        dpm.setApplicationHidden(adminComponent, app.packageName, false);
+                    } catch (Exception ignored) {}
+                }
+                // 5. שחרור בעלות Device Owner מהמכשיר
+                dpm.clearDeviceOwnerApp(getPackageName());
+            }
+
+            // עדכון סטטוס המכשיר בפאנל
+            JSONObject statusUpdate = new JSONObject();
+            statusUpdate.put("last_seen", System.currentTimeMillis());
+            statusUpdate.put("device_info", collectDeviceTelemetry());
+            sendPatch(FIREBASE_BASE + "/devices/" + deviceId + ".json", statusUpdate.toString());
+
+            handler.post(() -> {
+                if (windowManager != null && floatingBadge != null && floatingBadge.getWindowToken() != null) {
+                    try {
+                        windowManager.removeView(floatingBadge);
+                    } catch (Exception ignored) {}
+                }
+                Toast.makeText(this, "המכשיר שוחרר מניהול. כעת ניתן להסיר את האפליקציה.", Toast.LENGTH_LONG).show();
+            });
+        } catch (Exception e) {
+            handler.post(() -> Toast.makeText(this, "שגיאה בשחרור: " + e.getMessage(), Toast.LENGTH_LONG).show());
         }
     }
 
@@ -370,6 +428,12 @@ public class BlockerService extends Service {
                     if (deviceData.has("commands") && !deviceData.isNull("commands")) {
                         JSONObject cmds = deviceData.getJSONObject("commands");
 
+                        if (cmds.optBoolean("unenroll_device", false)) {
+                            sendPatch(FIREBASE_BASE + "/devices/" + deviceId + "/commands.json", "{\"unenroll_device\":false}");
+                            releaseDeviceOwnership(deviceId);
+                            return;
+                        }
+
                         if (cmds.optBoolean("lock_now", false)) {
                             if (dpm.isDeviceOwnerApp(getPackageName()) || dpm.isAdminActive(adminComponent)) {
                                 dpm.lockNow();
@@ -488,22 +552,7 @@ public class BlockerService extends Service {
                 if (disableCamera) activeCount++;
             } catch (Exception ignored) {}
 
-            String[] supportedRestrictions = new String[]{
-                    UserManager.DISALLOW_INSTALL_APPS,
-                    UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
-                    UserManager.DISALLOW_UNINSTALL_APPS,
-                    UserManager.DISALLOW_DEBUGGING_FEATURES,
-                    UserManager.DISALLOW_FACTORY_RESET,
-                    UserManager.DISALLOW_SAFE_BOOT,
-                    UserManager.DISALLOW_USB_FILE_TRANSFER,
-                    UserManager.DISALLOW_MODIFY_ACCOUNTS,
-                    UserManager.DISALLOW_CONFIG_WIFI,
-                    UserManager.DISALLOW_CONFIG_TETHERING,
-                    UserManager.DISALLOW_BLUETOOTH,
-                    UserManager.DISALLOW_SHARE_LOCATION
-            };
-
-            for (String key : supportedRestrictions) {
+            for (String key : ALL_RESTRICTIONS) {
                 boolean shouldBlock = restrictions.optBoolean(key, false);
                 setRestrictionState(key, shouldBlock);
                 if (shouldBlock) activeCount++;
