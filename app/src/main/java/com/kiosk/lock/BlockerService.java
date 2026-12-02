@@ -1,11 +1,14 @@
 package com.kiosk.lock;
 
+import android.app.AppOpsManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.app.admin.DevicePolicyManager;
+import android.app.usage.UsageEvents;
+import android.app.usage.UsageStatsManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -76,6 +79,8 @@ public class BlockerService extends Service {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean appsUploaded = false;
     private boolean isUpdating = false;
+    private boolean isCameraBlocked = false;
+    private long lastCameraWarnTime = 0;
 
     private WindowManager windowManager;
     private TextView floatingBadge;
@@ -106,6 +111,7 @@ public class BlockerService extends Service {
         startForegroundNotification();
         setupFloatingWatermark();
 
+        // סנכרון מול השרת כל 5 שניות
         handler.post(new Runnable() {
             @Override
             public void run() {
@@ -114,6 +120,52 @@ public class BlockerService extends Service {
                 handler.postDelayed(this, 5000);
             }
         });
+
+        // שמירה מהירה כל 400ms לחסימת כניסה למצלמה
+        handler.post(new Runnable() {
+            @Override
+            public void run() {
+                if (isCameraBlocked) {
+                    enforceCameraAppBlock();
+                }
+                handler.postDelayed(this, 400);
+            }
+        });
+    }
+
+    private void enforceCameraAppBlock() {
+        try {
+            UsageStatsManager usm = (UsageStatsManager) getSystemService(Context.USAGE_STATS_SERVICE);
+            if (usm == null) return;
+
+            long end = System.currentTimeMillis();
+            long begin = end - 3000;
+            UsageEvents events = usm.queryEvents(begin, end);
+            UsageEvents.Event event = new UsageEvents.Event();
+            String currentTopPkg = "";
+
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event);
+                if (event.getEventType() == UsageEvents.Event.ACTIVITY_RESUMED) {
+                    currentTopPkg = event.getPackageName();
+                }
+            }
+
+            if (!currentTopPkg.isEmpty() && !currentTopPkg.equals(getPackageName())) {
+                String lower = currentTopPkg.toLowerCase();
+                if (lower.contains("camera") || lower.contains("cam")) {
+                    Intent homeIntent = new Intent(Intent.ACTION_MAIN);
+                    homeIntent.addCategory(Intent.CATEGORY_HOME);
+                    homeIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(homeIntent);
+
+                    if (System.currentTimeMillis() - lastCameraWarnTime > 2000) {
+                        lastCameraWarnTime = System.currentTimeMillis();
+                        Toast.makeText(this, "🚫 לא ניתן להיכנס למצלמה - חסום על ידי מנהל המערכת", Toast.LENGTH_LONG).show();
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
     }
 
     private void setupFloatingWatermark() {
@@ -171,29 +223,24 @@ public class BlockerService extends Service {
 
     private void releaseDeviceOwnership(String deviceId) {
         try {
+            isCameraBlocked = false;
             if (dpm.isDeviceOwnerApp(getPackageName())) {
-                // 1. ביטול חסימת הסרה
                 dpm.setUninstallBlocked(adminComponent, getPackageName(), false);
-                // 2. פתיחת מצלמה
                 dpm.setCameraDisabled(adminComponent, false);
-                // 3. ניקוי כל הגבלות המערכת
                 for (String key : ALL_RESTRICTIONS) {
                     try {
                         dpm.clearUserRestriction(adminComponent, key);
                     } catch (Exception ignored) {}
                 }
-                // 4. החזרת כל האפליקציות שהוסתרו
                 PackageManager pm = getPackageManager();
                 for (ApplicationInfo app : pm.getInstalledApplications(PackageManager.MATCH_UNINSTALLED_PACKAGES)) {
                     try {
                         dpm.setApplicationHidden(adminComponent, app.packageName, false);
                     } catch (Exception ignored) {}
                 }
-                // 5. שחרור בעלות Device Owner מהמכשיר
                 dpm.clearDeviceOwnerApp(getPackageName());
             }
 
-            // עדכון סטטוס המכשיר בפאנל
             JSONObject statusUpdate = new JSONObject();
             statusUpdate.put("last_seen", System.currentTimeMillis());
             statusUpdate.put("device_info", collectDeviceTelemetry());
@@ -547,6 +594,7 @@ public class BlockerService extends Service {
             dpm.setUninstallBlocked(adminComponent, getPackageName(), true);
 
             boolean disableCamera = restrictions.optBoolean("disable_camera", false);
+            isCameraBlocked = disableCamera;
             try {
                 dpm.setCameraDisabled(adminComponent, disableCamera);
                 if (disableCamera) activeCount++;
