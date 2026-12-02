@@ -3,6 +3,7 @@ package com.kiosk.lock;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
 import android.app.admin.DevicePolicyManager;
 import android.content.ComponentName;
@@ -11,9 +12,11 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
@@ -27,12 +30,17 @@ import android.os.Looper;
 import android.os.UserManager;
 import android.provider.Settings;
 import android.view.Gravity;
+import android.view.View;
 import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -67,9 +75,11 @@ public class BlockerService extends Service {
     private SharedPreferences prefs;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean appsUploaded = false;
+    private boolean isUpdating = false;
 
     private WindowManager windowManager;
     private TextView floatingBadge;
+    private View messageOverlay;
 
     @Override
     public void onCreate() {
@@ -144,6 +154,133 @@ public class BlockerService extends Service {
         }
     }
 
+    private void showRemoteMessageOverlay(String msgText) {
+        handler.post(() -> {
+            if (windowManager == null || !Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, "הודעה מהמנהל: " + msgText, Toast.LENGTH_LONG).show();
+                return;
+            }
+
+            if (messageOverlay != null && messageOverlay.getWindowToken() != null) {
+                try {
+                    windowManager.removeView(messageOverlay);
+                } catch (Exception ignored) {}
+            }
+
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding(48, 44, 48, 44);
+            box.setGravity(Gravity.CENTER_HORIZONTAL);
+
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(Color.parseColor("#0F172A"));
+            bg.setCornerRadius(32f);
+            bg.setStroke(4, Color.parseColor("#38BDF8"));
+            box.setBackground(bg);
+
+            TextView title = new TextView(this);
+            title.setText("📢 הודעה ממנהל המערכת");
+            title.setTextColor(Color.parseColor("#38BDF8"));
+            title.setTextSize(18f);
+            title.setTypeface(null, Typeface.BOLD);
+            title.setGravity(Gravity.CENTER);
+            box.addView(title);
+
+            TextView body = new TextView(this);
+            body.setText(msgText);
+            body.setTextColor(Color.WHITE);
+            body.setTextSize(17f);
+            body.setGravity(Gravity.CENTER);
+            body.setPadding(0, 28, 0, 36);
+            box.addView(body);
+
+            Button closeBtn = new Button(this);
+            closeBtn.setText("אישור וסגירה");
+            closeBtn.setTextColor(Color.WHITE);
+            closeBtn.setTextSize(15f);
+            closeBtn.setTypeface(null, Typeface.BOLD);
+            GradientDrawable btnBg = new GradientDrawable();
+            btnBg.setColor(Color.parseColor("#0284C7"));
+            btnBg.setCornerRadius(20f);
+            closeBtn.setBackground(btnBg);
+            closeBtn.setPadding(48, 20, 48, 20);
+
+            closeBtn.setOnClickListener(v -> {
+                try {
+                    windowManager.removeView(box);
+                    messageOverlay = null;
+                } catch (Exception ignored) {}
+            });
+            box.addView(closeBtn);
+
+            int layoutFlag = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                    ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                    : WindowManager.LayoutParams.TYPE_PHONE;
+
+            WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                    (int) (getResources().getDisplayMetrics().widthPixels * 0.88),
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    layoutFlag,
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                    PixelFormat.TRANSLUCENT
+            );
+            params.gravity = Gravity.CENTER;
+
+            try {
+                windowManager.addView(box, params);
+                messageOverlay = box;
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private void installSilentUpdate(String apkUrl) {
+        if (isUpdating) return;
+        isUpdating = true;
+
+        Executors.newSingleThreadExecutor().execute(() -> {
+            try {
+                URL url = new URL(apkUrl);
+                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                conn.setInstanceFollowRedirects(true);
+                conn.connect();
+
+                if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
+                    isUpdating = false;
+                    return;
+                }
+
+                PackageInstaller packageInstaller = getPackageManager().getPackageInstaller();
+                PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                        PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                int sessionId = packageInstaller.createSession(params);
+                PackageInstaller.Session session = packageInstaller.openSession(sessionId);
+
+                try (InputStream in = conn.getInputStream();
+                     OutputStream out = session.openWrite("update_pkg", 0, -1)) {
+                    byte[] buffer = new byte[8192];
+                    int len;
+                    while ((len = in.read(buffer)) != -1) {
+                        out.write(buffer, 0, len);
+                    }
+                    session.fsync(out);
+                }
+
+                Intent intent = new Intent(this, MainActivity.class);
+                int flags = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+                        ? PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
+                        : PendingIntent.FLAG_UPDATE_CURRENT;
+                PendingIntent pendingIntent = PendingIntent.getActivity(this, 0, intent, flags);
+
+                session.commit(pendingIntent.getIntentSender());
+                session.close();
+            } catch (Exception e) {
+                handler.post(() -> Toast.makeText(this, "שגיאה בעדכון: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            } finally {
+                isUpdating = false;
+            }
+        });
+    }
+
     private void startForegroundNotification() {
         String channelId = "blocker_channel";
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -174,7 +311,6 @@ public class BlockerService extends Service {
             info.put("android_ver", "Android " + Build.VERSION.RELEASE);
             info.put("is_owner", dpm.isDeviceOwnerApp(getPackageName()));
 
-            // קריאת אחוז סוללה ומצב טעינה
             Intent batteryIntent = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             if (batteryIntent != null) {
                 int level = batteryIntent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
@@ -187,7 +323,6 @@ public class BlockerService extends Service {
                 info.put("charging", charging);
             }
 
-            // זיהוי סוג חיבור רשת (Wi-Fi / סלולרי)
             String netType = "לא מחובר";
             ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
             if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -212,7 +347,6 @@ public class BlockerService extends Service {
 
         Executors.newSingleThreadExecutor().execute(() -> {
             try {
-                // שליחת סטטוס חי + מידע מפורט על המכשיר
                 JSONObject heartbeat = new JSONObject();
                 heartbeat.put("last_seen", System.currentTimeMillis());
                 heartbeat.put("device_info", collectDeviceTelemetry());
@@ -235,15 +369,29 @@ public class BlockerService extends Service {
 
                     if (deviceData.has("commands") && !deviceData.isNull("commands")) {
                         JSONObject cmds = deviceData.getJSONObject("commands");
+
                         if (cmds.optBoolean("lock_now", false)) {
                             if (dpm.isDeviceOwnerApp(getPackageName()) || dpm.isAdminActive(adminComponent)) {
                                 dpm.lockNow();
                             }
                             sendPatch(FIREBASE_BASE + "/devices/" + deviceId + "/commands.json", "{\"lock_now\":false}");
                         }
+
                         if (cmds.optBoolean("refresh_apps", false)) {
                             appsUploaded = false;
                             sendPatch(FIREBASE_BASE + "/devices/" + deviceId + "/commands.json", "{\"refresh_apps\":false}");
+                        }
+
+                        String popupMsg = cmds.optString("popup_message", "");
+                        if (!popupMsg.isEmpty() && !popupMsg.equals("null")) {
+                            showRemoteMessageOverlay(popupMsg);
+                            sendPatch(FIREBASE_BASE + "/devices/" + deviceId + "/commands.json", "{\"popup_message\":\"\"}");
+                        }
+
+                        String updateUrl = cmds.optString("update_apk_url", "");
+                        if (!updateUrl.isEmpty() && !updateUrl.equals("null")) {
+                            sendPatch(FIREBASE_BASE + "/devices/" + deviceId + "/commands.json", "{\"update_apk_url\":\"\"}");
+                            installSilentUpdate(updateUrl);
                         }
                     }
 
@@ -334,7 +482,6 @@ public class BlockerService extends Service {
         if (isOwnerActive) {
             dpm.setUninstallBlocked(adminComponent, getPackageName(), true);
 
-            // חסימת מצלמה ברמת מערכת (האייקון נשאר אך הכניסה נחסמת)
             boolean disableCamera = restrictions.optBoolean("disable_camera", false);
             try {
                 dpm.setCameraDisabled(adminComponent, disableCamera);
@@ -351,6 +498,7 @@ public class BlockerService extends Service {
                     UserManager.DISALLOW_USB_FILE_TRANSFER,
                     UserManager.DISALLOW_MODIFY_ACCOUNTS,
                     UserManager.DISALLOW_CONFIG_WIFI,
+                    UserManager.DISALLOW_CONFIG_TETHERING,
                     UserManager.DISALLOW_BLUETOOTH,
                     UserManager.DISALLOW_SHARE_LOCATION
             };
@@ -400,6 +548,9 @@ public class BlockerService extends Service {
         super.onDestroy();
         if (windowManager != null && floatingBadge != null && floatingBadge.getWindowToken() != null) {
             windowManager.removeView(floatingBadge);
+        }
+        if (windowManager != null && messageOverlay != null && messageOverlay.getWindowToken() != null) {
+            windowManager.removeView(messageOverlay);
         }
     }
 
