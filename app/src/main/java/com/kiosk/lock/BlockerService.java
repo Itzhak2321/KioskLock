@@ -8,6 +8,7 @@ import android.app.admin.DevicePolicyManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
@@ -15,6 +16,10 @@ import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -162,6 +167,42 @@ public class BlockerService extends Service {
         startForeground(1, notification);
     }
 
+    private JSONObject collectDeviceTelemetry() {
+        JSONObject info = new JSONObject();
+        try {
+            info.put("model", Build.MANUFACTURER + " " + Build.MODEL);
+            info.put("android_ver", "Android " + Build.VERSION.RELEASE);
+            info.put("is_owner", dpm.isDeviceOwnerApp(getPackageName()));
+
+            // קריאת אחוז סוללה ומצב טעינה
+            Intent batteryIntent = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (batteryIntent != null) {
+                int level = batteryIntent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int scale = batteryIntent.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+                int status = batteryIntent.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+                int pct = (level >= 0 && scale > 0) ? (int) ((level * 100f) / scale) : -1;
+                boolean charging = status == BatteryManager.BATTERY_STATUS_CHARGING
+                        || status == BatteryManager.BATTERY_STATUS_FULL;
+                info.put("battery", pct);
+                info.put("charging", charging);
+            }
+
+            // זיהוי סוג חיבור רשת (Wi-Fi / סלולרי)
+            String netType = "לא מחובר";
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Network activeNet = cm.getActiveNetwork();
+                NetworkCapabilities caps = cm.getNetworkCapabilities(activeNet);
+                if (caps != null) {
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) netType = "Wi-Fi";
+                    else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) netType = "סלולרי";
+                }
+            }
+            info.put("network", netType);
+        } catch (Exception ignored) {}
+        return info;
+    }
+
     private void syncDevice() {
         String deviceId = prefs.getString("device_id", "");
         if (deviceId.isEmpty()) {
@@ -171,9 +212,11 @@ public class BlockerService extends Service {
 
         Executors.newSingleThreadExecutor().execute(() -> {
             try {
-                // עדכון חותמת זמן "מחובר כעת" בכל סנכרון
-                sendPatch(FIREBASE_BASE + "/devices/" + deviceId + ".json",
-                        "{\"last_seen\":" + System.currentTimeMillis() + "}");
+                // שליחת סטטוס חי + מידע מפורט על המכשיר
+                JSONObject heartbeat = new JSONObject();
+                heartbeat.put("last_seen", System.currentTimeMillis());
+                heartbeat.put("device_info", collectDeviceTelemetry());
+                sendPatch(FIREBASE_BASE + "/devices/" + deviceId + ".json", heartbeat.toString());
 
                 URL url = new URL(FIREBASE_BASE + "/devices/" + deviceId + ".json");
                 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
@@ -190,7 +233,6 @@ public class BlockerService extends Service {
                 if (!response.equals("null") && !response.isEmpty()) {
                     JSONObject deviceData = new JSONObject(response);
 
-                    // בדיקת פקודות מיידיות מפאנל הניהול
                     if (deviceData.has("commands") && !deviceData.isNull("commands")) {
                         JSONObject cmds = deviceData.getJSONObject("commands");
                         if (cmds.optBoolean("lock_now", false)) {
@@ -292,6 +334,13 @@ public class BlockerService extends Service {
         if (isOwnerActive) {
             dpm.setUninstallBlocked(adminComponent, getPackageName(), true);
 
+            // חסימת מצלמה ברמת מערכת (האייקון נשאר אך הכניסה נחסמת)
+            boolean disableCamera = restrictions.optBoolean("disable_camera", false);
+            try {
+                dpm.setCameraDisabled(adminComponent, disableCamera);
+                if (disableCamera) activeCount++;
+            } catch (Exception ignored) {}
+
             String[] supportedRestrictions = new String[]{
                     UserManager.DISALLOW_INSTALL_APPS,
                     UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
@@ -301,7 +350,9 @@ public class BlockerService extends Service {
                     UserManager.DISALLOW_SAFE_BOOT,
                     UserManager.DISALLOW_USB_FILE_TRANSFER,
                     UserManager.DISALLOW_MODIFY_ACCOUNTS,
-                    UserManager.DISALLOW_CONFIG_WIFI
+                    UserManager.DISALLOW_CONFIG_WIFI,
+                    UserManager.DISALLOW_BLUETOOTH,
+                    UserManager.DISALLOW_SHARE_LOCATION
             };
 
             for (String key : supportedRestrictions) {
